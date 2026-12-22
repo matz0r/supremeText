@@ -638,6 +638,8 @@ fn paint_live(
     under: &mut Vec<Shape>,
 ) -> Option<Range<usize>> {
     let mut toggled = None;
+    let mut bars: Vec<(Rect, Color32)> = Vec::new();
+    let dark = ui.visuals().dark_mode;
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
     let weak = ui.visuals().weak_text_color();
     let start = edit::byte_of(text, visible.start);
@@ -672,9 +674,49 @@ fn paint_live(
                     toggled = Some(range.clone());
                 }
             }
-            Paint::Quote => {
-                let bar = Rect::from_min_size(from.min, vec2(3., from.height()));
-                ui.painter().rect_filled(bar, 1., weak);
+            Paint::Quote(kind) => {
+                let color = kind.map_or(weak, |k| markdown::alert(k, dark).0);
+                let bar = Rect::from_min_size(from.min, vec2(4., from.height()));
+                // One bar for all lines of a quote
+                let above = bars.iter_mut().rev().find(|(b, c)| {
+                    *c == color && b.left() == bar.left() && (b.bottom() - bar.top()).abs() < 2.
+                });
+                match above {
+                    Some((above, _)) => above.max.y = bar.bottom(),
+                    None => bars.push((bar, color)),
+                }
+            }
+            Paint::Alert(kind) => {
+                let (color, title) = markdown::alert(*kind, dark);
+                let font = FontId::new(live::BODY, style::bold());
+                let at = from.left_center();
+                ui.painter()
+                    .text(at, egui::Align2::LEFT_CENTER, title, font, color);
+            }
+            Paint::InlineCode => {
+                let fill = ui.visuals().widgets.inactive.bg_fill;
+                for row in &galley.rows {
+                    let row = row.rect().translate(origin);
+                    let y = row.center().y;
+                    if y < from.top() || y > to.bottom() {
+                        continue;
+                    }
+                    let first = from.y_range().contains(y);
+                    let last = to.y_range().contains(y);
+                    let x = if first { from.left() } else { row.left() }..=if last {
+                        to.left()
+                    } else {
+                        row.right()
+                    };
+                    if x.end() > x.start() {
+                        let height = (from.height() * 0.8)
+                            .min(row.height() - 4.)
+                            .min(live::BODY * 1.3);
+                        let y = y - height / 2. ..=y + height / 2.;
+                        let rect = Rect::from_x_y_ranges(x, y).expand2(vec2(2., 0.));
+                        under.push(Shape::rect_filled(rect, 3., fill));
+                    }
+                }
             }
             Paint::Rule => {
                 let color = egui::Stroke::new(2., border.color);
@@ -684,25 +726,56 @@ fn paint_live(
                 // The range ends behind the last line.
                 let last = place(range.end - 1);
                 let rect = Rect::from_min_max(
-                    egui::pos2(left - 8., from.top() - 3.),
-                    egui::pos2(right, last.bottom() + 3.),
+                    egui::pos2(left - 10., from.top() - live::FENCE),
+                    egui::pos2(right, last.bottom() + live::FENCE),
                 );
                 let fill = ui.visuals().faint_bg_color;
-                under.push(Shape::rect_filled(rect, 5., fill));
+                under.push(Shape::rect_filled(rect, 6., fill));
             }
-            Paint::Row(pipes) => {
-                let rect = Rect::from_min_max(from.min, to.max);
+            Paint::Row { pipes, index } => {
                 // A row over several lines has no straight borders.
-                if from.top() == to.top() {
-                    let y = rect.bottom();
-                    ui.painter().hline(rect.x_range(), y, border);
-                    for &pipe in pipes {
-                        let x = (place(pipe).left() + place(pipe + 1).left()) / 2.;
-                        ui.painter().vline(x, rect.y_range(), border);
-                    }
+                if from.top() != to.top() {
+                    continue;
+                }
+                let x = |pipe: usize| place(pipe).left() + 2.;
+                let blank = |range: Range<usize>| text[range].trim().is_empty();
+                let mut rect = Rect::from_min_max(from.min, to.max);
+                if let Some(&pipe) = pipes.first()
+                    && blank(range.start..pipe)
+                {
+                    rect.min.x = x(pipe);
+                } else {
+                    rect.min.x -= 8.;
+                }
+                if *index == 0 {
+                    // Over the hidden line below the header
+                    rect.max.y += 1.;
+                }
+                if let Some(&pipe) = pipes.last()
+                    && blank(pipe + 1..range.end)
+                {
+                    rect.max.x = x(pipe);
+                }
+                if *index > 0 && index % 2 == 0 {
+                    let fill = ui.visuals().faint_bg_color;
+                    under.push(Shape::rect_filled(rect, 0., fill));
+                }
+                let painter = ui.painter();
+                if *index == 0 {
+                    painter.hline(rect.x_range(), rect.top(), border);
+                }
+                painter.hline(rect.x_range(), rect.bottom(), border);
+                for x in [rect.left(), rect.right()] {
+                    painter.vline(x, rect.y_range(), border);
+                }
+                for &pipe in pipes {
+                    painter.vline(x(pipe), rect.y_range(), border);
                 }
             }
         }
+    }
+    for (bar, color) in bars {
+        ui.painter().rect_filled(bar, 2., color);
     }
     toggled
 }

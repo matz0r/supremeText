@@ -12,13 +12,19 @@ use eframe::egui::{
     self, Color32, FontFamily, FontId, Stroke, TextFormat, Ui,
     text::{LayoutJob, LayoutSection},
 };
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
+};
 use std::ops::Range;
 
 /// Longer texts are shown with their marks: each change formats all of it.
 pub const MAX_TEXT: usize = 300 * 1024;
-const BODY: f32 = 15.;
-const PAD: f32 = 10.;
+pub const BODY: f32 = 15.;
+/// Around the cells of a table
+const PAD: f32 = 6.;
+const ROW_HEIGHT: f32 = 30.;
+/// Height of a code block's hidden fences: the room above and below the code
+pub const FENCE: f32 = 8.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum HiddenKind {
@@ -41,12 +47,20 @@ pub struct Hidden {
 pub enum Paint {
     Bullet,
     Task(bool),
-    Quote,
+    /// The bar of a quote or an alert
+    Quote(Option<BlockQuoteKind>),
+    /// "Tip" and the like, over the letters of `[!TIP]`
+    Alert(BlockQuoteKind),
+    /// Background of `code` within a line
+    InlineCode,
     Rule,
     /// Background of a code block's lines
     Code,
-    /// Border below a table row, and lines at its `|`
-    Row(Vec<usize>),
+    /// Borders of a table row at its `|`; the header is row 0
+    Row {
+        pipes: Vec<usize>,
+        index: usize,
+    },
 }
 
 #[derive(Clone, PartialEq, Default, Debug)]
@@ -56,12 +70,15 @@ struct Look {
     italic: bool,
     strike: bool,
     mono: bool,
-    code: bool,
     link: bool,
     weak: bool,
     underline: bool,
+    /// In a table: a higher line
+    cell: bool,
     /// Takes no space
     hidden: bool,
+    /// Hidden, but with some height
+    fence: bool,
     /// Takes its space, but isn't drawn
     clear: bool,
     color: Option<Color32>,
@@ -70,6 +87,7 @@ struct Look {
 struct Table {
     /// Cells of each row: from behind a `|` to the next one
     rows: Vec<Vec<Range<usize>>>,
+    align: Vec<Alignment>,
 }
 
 pub struct Live {
@@ -176,9 +194,9 @@ impl Live {
                 Event::Start(tag) => {
                     match &tag {
                         Tag::Item => item = self.item(text, &range),
-                        Tag::BlockQuote(_) => self.quote(text, &range),
+                        Tag::BlockQuote(kind) => self.quote(text, &range, *kind),
                         Tag::CodeBlock(kind) => self.code_block(text, &range, kind, dark),
-                        Tag::Table(_) => self.table(text, &range),
+                        Tag::Table(align) => self.table(text, &range, align),
                         _ => {}
                     }
                     open.push((tag, range, None));
@@ -196,10 +214,9 @@ impl Live {
                         .bytes()
                         .take_while(|&b| b == b'`')
                         .count();
-                    self.look(range.clone(), |l| {
-                        l.code = true;
-                        l.mono = true;
-                    });
+                    self.look(range.clone(), |l| l.mono = true);
+                    let code = range.start + ticks..range.end - ticks;
+                    self.paint.push((code, Paint::InlineCode));
                     self.hide_pair(
                         range.start..range.start + ticks,
                         range.end - ticks..range.end,
@@ -339,8 +356,8 @@ impl Live {
         marker
     }
 
-    fn quote(&mut self, text: &str, range: &Range<usize>) {
-        self.look(range.clone(), |l| l.weak = true);
+    fn quote(&mut self, text: &str, range: &Range<usize>, kind: Option<BlockQuoteKind>) {
+        self.look(range.clone(), |l| l.weak = kind.is_none());
         let mut at = range.start;
         while at < range.end {
             let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -350,9 +367,10 @@ impl Live {
                 .count();
             for (i, _) in text[line..line + marks].match_indices('>') {
                 let mark = line + i..line + i + 1;
-                let known = |p: &(Range<usize>, Paint)| p.0 == mark && p.1 == Paint::Quote;
+                let known =
+                    |p: &(Range<usize>, Paint)| p.0 == mark && matches!(p.1, Paint::Quote(_));
                 if !self.paint.iter().rev().take(marks + 1).any(known) {
-                    self.clear(mark.clone(), Paint::Quote);
+                    self.clear(mark.clone(), Paint::Quote(kind));
                     let blank = text[mark.end..].starts_with(' ') as usize;
                     self.hidden.push(Hidden {
                         range: mark.start..mark.end + blank,
@@ -362,6 +380,37 @@ impl Live {
             }
             at = line_end(text, at);
         }
+        if let Some(kind) = kind {
+            self.alert(text, range, kind);
+        }
+    }
+
+    /// The `[!TIP]` of an alert: a part of the `> ` before it, like the box
+    /// of a task.
+    fn alert(&mut self, text: &str, range: &Range<usize>, kind: BlockQuoteKind) {
+        let line = &text[range.start..line_end(text, range.start)];
+        let Some(from) = line.find("[!") else {
+            return;
+        };
+        let Some(len) = line[from..].find(']') else {
+            return;
+        };
+        let (start, end) = (range.start + from, range.start + from + len + 1);
+        let Some(prefix) = self
+            .hidden
+            .iter_mut()
+            .find(|h| h.kind == HiddenKind::Prefix && h.range.end == start)
+        else {
+            return;
+        };
+        prefix.range.end = end;
+        self.look(start..end, |l| l.hidden = true);
+        let title = start + 2..end - 1;
+        self.look(title.clone(), |l| {
+            l.hidden = false;
+            l.bold = true;
+        });
+        self.clear(title, Paint::Alert(kind));
     }
 
     fn code_block(&mut self, text: &str, range: &Range<usize>, kind: &CodeBlockKind, dark: bool) {
@@ -380,6 +429,8 @@ impl Live {
             }
             self.hide(range.start..start, HiddenKind::Line);
             self.hide(last..line_end(text, last), HiddenKind::Line);
+            self.look(range.start..start, |l| l.fence = true);
+            self.look(last..line_end(text, last), |l| l.fence = true);
             content = start..last;
             let language = info.split([' ', ',']).next().unwrap_or("");
             syntax = highlight::syntax_for_language(language);
@@ -402,7 +453,7 @@ impl Live {
         }
     }
 
-    fn table(&mut self, text: &str, range: &Range<usize>) {
+    fn table(&mut self, text: &str, range: &Range<usize>, align: &[Alignment]) {
         let mut rows = Vec::new();
         let mut at = range.start;
         let mut index = 0;
@@ -412,6 +463,7 @@ impl Live {
             if index == 1 {
                 self.hide(at..end, HiddenKind::Line);
             } else {
+                self.look(line.clone(), |l| l.cell = true);
                 let mut pipes = Vec::new();
                 let mut escaped = false;
                 for (i, b) in text[line.clone()].bytes().enumerate() {
@@ -442,19 +494,23 @@ impl Live {
                         self.look(cell.clone(), |l| l.bold = true);
                     }
                 }
+                let index = rows.len();
                 rows.push(cells);
-                self.paint.push((line, Paint::Row(pipes)));
+                self.paint.push((line, Paint::Row { pipes, index }));
             }
             index += 1;
             at = end;
         }
-        self.tables.push(Table { rows });
+        self.tables.push(Table {
+            rows,
+            align: align.to_vec(),
+        });
     }
 
     fn format(&self, ui: &Ui, look: &Look) -> TextFormat {
         if look.hidden {
             return TextFormat {
-                line_height: Some(1.),
+                line_height: Some(if look.fence { FENCE } else { 1. }),
                 ..TextFormat::simple(FontId::proportional(0.1), Color32::TRANSPARENT)
             };
         }
@@ -494,12 +550,11 @@ impl Live {
             }
         };
         TextFormat {
-            line_height: Some((size * 1.5).round()),
-            background: if look.code {
-                visuals.widgets.inactive.bg_fill
+            line_height: Some(if look.cell {
+                ROW_HEIGHT
             } else {
-                Color32::TRANSPARENT
-            },
+                (size * 1.5).round()
+            }),
             italics: look.italic,
             strikethrough: line(look.strike),
             underline: line(look.underline),
@@ -583,10 +638,16 @@ impl Live {
                 continue;
             }
             for (row, sizes) in table.rows.iter().zip(&sizes) {
-                for ((cell, size), width) in row.iter().zip(sizes).zip(&widths) {
+                for (i, ((cell, size), width)) in row.iter().zip(sizes).zip(&widths).enumerate() {
+                    let rest = width - size;
+                    let left = match table.align.get(i) {
+                        Some(Alignment::Center) => rest / 2.,
+                        Some(Alignment::Right) => rest,
+                        _ => 0.,
+                    };
                     // An empty cell's space goes before the pipe behind it.
-                    spaces.push((cell.start, PAD));
-                    spaces.push((cell.end, PAD + width - size));
+                    spaces.push((cell.start, PAD + left));
+                    spaces.push((cell.end, PAD + rest - left));
                 }
             }
         }
@@ -808,6 +869,8 @@ mod tests {
         assert_eq!(seen("```rust\nlet a;\n```\nx"), "let a;\nx");
         assert_eq!(seen("| a | b |\n|---|---|\n| 1 | 2 |"), " a  b \n 1  2 ");
         assert_eq!(seen("> a\n> b"), " a\n b");
+        assert_eq!(seen("> [!TIP]\n> b"), " \n b");
+        assert_eq!(seen("> [!TIP] a\n> b"), " [!TIP] a\n b");
     }
 
     #[test]
@@ -839,6 +902,7 @@ mod tests {
         assert_eq!(delete("a ***b*** d", 6), Some(2..9));
         assert_eq!(delete("# T", 2), Some(0..2));
         assert_eq!(delete("- [ ] T", 6), Some(0..6));
+        assert_eq!(delete("> [!TIP]\n> b", 8), Some(0..8));
         assert_eq!(delete("a **bc** d", 6), None);
         assert_eq!(delete("```\na\n```", 4), Some(4..4));
         assert_eq!(delete("ab", 2), None);
@@ -880,8 +944,31 @@ mod tests {
     #[test]
     fn odd_input_does_not_panic() {
         let parts = [
-            "", "|", "- ", "- [ ]", "```", "> ", "[", "![", "<!--", "# ", "\n", "**", "`", "~~",
-            "ä", "---", "a | b", "\t", "\\", "1. ", "===", "\r", "|-|",
+            "",
+            "|",
+            "- ",
+            "- [ ]",
+            "```",
+            "> ",
+            "[",
+            "![",
+            "<!--",
+            "# ",
+            "\n",
+            "**",
+            "`",
+            "~~",
+            "ä",
+            "---",
+            "a | b",
+            "[!TIP]",
+            "> [!NOTE]\n",
+            "\t",
+            "\\",
+            "1. ",
+            "===",
+            "\r",
+            "|-|",
         ];
         for a in parts {
             for b in parts {

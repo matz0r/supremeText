@@ -848,7 +848,8 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn alert(kind: BlockQuoteKind, dark: bool) -> (Color32, &'static str) {
+/// The color and title of a quote that starts with `[!TIP]` or the like
+pub fn alert(kind: BlockQuoteKind, dark: bool) -> (Color32, &'static str) {
     let (dark_color, light_color, title) = match kind {
         BlockQuoteKind::Note => (0x58a6ff, 0x0969da, "Note"),
         BlockQuoteKind::Tip => (0x56d364, 0x1a7f37, "Tip"),

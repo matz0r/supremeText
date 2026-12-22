@@ -819,6 +819,7 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         let in_row = ui.horizontal(|ui| {
+            ui.add(egui::Image::new(style::LOGO).fit_to_exact_size(vec2(26., 26.)));
             let pane = self.focused;
             let name = NAMES[pane];
             let tip = |text: &str, keys: &str| format!("{text} in {name} ({keys})");
@@ -869,7 +870,7 @@ impl App {
                     let label = format!("Update to {version}");
                     let button = style::icon_and_text(ui, style::UPDATE, &label);
                     if ui
-                        .add(button.selected(true))
+                        .add(button.fill(style::active(ui).fill))
                         .on_hover_text("Download it from GitHub, install it and restart")
                         .clicked()
                     {
@@ -1053,18 +1054,19 @@ impl App {
         let hovered = row.hovered() || close.hovered();
         let visuals = ui.visuals();
         let accent = style::accent(ui);
+        let active = style::active(ui);
 
         let fill = if is_active {
-            visuals.selection.bg_fill
+            active.fill
         } else if hovered && dragged.is_none() {
-            visuals.widgets.inactive.bg_fill
+            visuals.widgets.hovered.bg_fill
         } else {
             Color32::TRANSPARENT
         };
         let painter = ui.painter();
         painter.rect_filled(rect.shrink2(vec2(6., 0.)), CornerRadius::same(5), fill);
         let mut color = if is_active {
-            visuals.selection.stroke.color
+            active.text
         } else {
             visuals.text_color()
         };

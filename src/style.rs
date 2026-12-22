@@ -18,6 +18,8 @@ pub const MARKS: egui::ImageSource = egui::include_image!("../assets/icons/marks
 pub const BOLD: egui::ImageSource = egui::include_image!("../assets/icons/bold.svg");
 pub const ITALIC: egui::ImageSource = egui::include_image!("../assets/icons/italic.svg");
 pub const STRIKE: egui::ImageSource = egui::include_image!("../assets/icons/strike.svg");
+/// The app's icon, in its own colors
+pub const LOGO: egui::ImageSource = egui::include_image!("../assets/icon.svg");
 pub const HEADING: egui::ImageSource = egui::include_image!("../assets/icons/heading.svg");
 pub const CODE: egui::ImageSource = egui::include_image!("../assets/icons/code.svg");
 pub const LINK: egui::ImageSource = egui::include_image!("../assets/icons/link.svg");
@@ -74,6 +76,30 @@ pub fn accent(ui: &Ui) -> Color32 {
         Color32::from_rgb(0xff, 0x9d, 0x3b)
     } else {
         Color32::from_rgb(0xc2, 0x5a, 0x00)
+    }
+}
+
+/// The green of what is switched on or shown: toolbar buttons and the files in
+/// the lists. Selected text keeps the theme's own selection color.
+pub struct Active {
+    pub fill: Color32,
+    pub icon: Color32,
+    pub text: Color32,
+}
+
+pub fn active(ui: &Ui) -> Active {
+    if ui.visuals().dark_mode {
+        Active {
+            fill: Color32::from_rgb(0x2f, 0x4a, 0x39),
+            icon: Color32::from_rgb(0x86, 0xd9, 0x9b),
+            text: Color32::WHITE,
+        }
+    } else {
+        Active {
+            fill: Color32::from_rgb(0xcb, 0xe3, 0xd3),
+            icon: Color32::from_rgb(0x2b, 0x75, 0x3e),
+            text: Color32::from_rgb(0x14, 0x30, 0x1d),
+        }
     }
 }
 
@@ -152,8 +178,8 @@ fn dark(v: &mut egui::Visuals) {
             weak: Color32::from_rgb(0xa3, 0xa4, 0x98),
             strong: Color32::from_rgb(0xff, 0xff, 0xff),
             button: Color32::from_rgb(0x2f, 0x30, 0x2a),
-            hovered: Color32::from_rgb(0x3c, 0x3d, 0x36),
-            pressed: Color32::from_rgb(0x4a, 0x4b, 0x43),
+            hovered: Color32::from_rgb(0x2c, 0x3d, 0x32),
+            pressed: Color32::from_rgb(0x3d, 0x5e, 0x48),
             selection: Color32::from_rgb(0x49, 0x48, 0x3e),
             selected_text: Color32::from_rgb(0xff, 0xff, 0xff),
         },
@@ -175,8 +201,8 @@ fn light(v: &mut egui::Visuals) {
             weak: Color32::from_rgb(0x62, 0x62, 0x5c),
             strong: Color32::from_rgb(0x00, 0x00, 0x00),
             button: Color32::from_rgb(0xe2, 0xe2, 0xe1),
-            hovered: Color32::from_rgb(0xd6, 0xd6, 0xd4),
-            pressed: Color32::from_rgb(0xc8, 0xc8, 0xc6),
+            hovered: Color32::from_rgb(0xd9, 0xea, 0xe0),
+            pressed: Color32::from_rgb(0xb9, 0xd9, 0xc4),
             selection: Color32::from_rgb(0xcf, 0xd9, 0xe6),
             selected_text: Color32::from_rgb(0x14, 0x26, 0x3d),
         },
@@ -283,9 +309,15 @@ pub fn toggle_button(
     on: bool,
     tooltip: &str,
 ) -> egui::Response {
-    let response = ui.add(egui::Button::selectable(on, "").min_size(ICON_BUTTON));
+    let active = active(ui);
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = active.fill;
+            ui.add(egui::Button::selectable(on, "").min_size(ICON_BUTTON))
+        })
+        .inner;
     let color = if on {
-        ui.visuals().selection.stroke.color
+        active.icon
     } else {
         ui.style()
             .interact_selectable(&response, false)
