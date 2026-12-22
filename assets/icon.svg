@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3b33"/>
+      <stop offset="1" stop-color="#1e1f1a"/>
+    </linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="1" stop-color="#ff8a2b"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg)"/>
+  <!-- An S of two equal halves, one for each pane -->
+  <g fill="none" stroke-width="32" stroke-linecap="round">
+    <path d="M186 62H95a33 33 0 0 0 0 66h10" stroke="url(#orange)"/>
+    <path d="M70 194h91a33 33 0 0 0 0-66h-10" stroke="#f8f8f2"/>
+  </g>
+</svg>
