@@ -195,6 +195,8 @@ pub struct Document {
     pub error: Option<String>,
     /// Show the rendered Markdown instead of the editor
     pub preview: bool,
+    /// None uses the configured default until an editing mode is chosen.
+    pub raw: Option<bool>,
 }
 
 impl Document {
@@ -211,6 +213,7 @@ impl Document {
             conflict: None,
             error: None,
             preview: false,
+            raw: None,
         }
     }
 
@@ -304,6 +307,10 @@ impl Document {
             path.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("md"))
         })
+    }
+
+    pub fn in_reading_mode(&self) -> bool {
+        self.preview && self.is_markdown()
     }
 
     pub fn is_markdown(&self) -> bool {

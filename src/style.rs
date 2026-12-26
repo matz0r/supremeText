@@ -17,6 +17,7 @@ pub const WRAP: egui::ImageSource = egui::include_image!("../assets/icons/wrap.s
 pub const SEARCH: egui::ImageSource = egui::include_image!("../assets/icons/search.svg");
 pub const PREVIEW: egui::ImageSource = egui::include_image!("../assets/icons/preview.svg");
 pub const MARKS: egui::ImageSource = egui::include_image!("../assets/icons/marks.svg");
+pub const EDIT: egui::ImageSource = egui::include_image!("../assets/icons/edit.svg");
 pub const BOLD: egui::ImageSource = egui::include_image!("../assets/icons/bold.svg");
 pub const ITALIC: egui::ImageSource = egui::include_image!("../assets/icons/italic.svg");
 pub const STRIKE: egui::ImageSource = egui::include_image!("../assets/icons/strike.svg");

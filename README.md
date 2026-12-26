@@ -3,7 +3,7 @@
 
 supremeText is a text editor for Linux and Windows, inspired by Sublime Text. It shows two files side by side, in a LEFT and a RIGHT pane.
 
-![supremeText with line numbers and a minimap beside the code in the left pane and a Markdown preview in the right one](assets/screenshot.png)
+![supremeText with line numbers and a minimap beside the code in the left pane and Markdown in Reading mode on the right](assets/screenshot.png)
 
 ## Features
 
@@ -13,12 +13,14 @@ supremeText is a text editor for Linux and Windows, inspired by Sublime Text. It
 - If another program changes an open file, supremeText shows the new text. If you have changes too, it asks which to keep.
 - Syntax highlighting with Sublime Text grammars and optional word wrap.
 - Use the two buttons after **Wrap long lines** to toggle the minimap and line numbers in both editors. The minimap highlights the visible part of each document. Click or drag it to scroll.
-- GitHub Flavored Markdown: `.md` files and unsaved texts are shown formatted while you type, with the marks such as `**` hidden (the `#` button shows them). Toolbar buttons for common formatting in the pane in use, and a preview with tables, task lists, and alerts.
+- Each Markdown document has three modes. **Raw** shows the Markdown marks. **Edit** formats the text as you type and hides the marks. **Read** opens a read-only view with tables, task lists, and alerts. Switch to Edit to tick a checkbox.
+- Formatted editing is available for `.md` files and unsaved texts up to 300 KB. In narrow panes, the three buttons appear as a hash, pencil, and eye.
 - Search and replace, with regular expressions.
+- Drag **Text size** in Settings to resize document text in both panes. **Reset** returns it to 100%.
 - Choose a light or dark theme, or follow your system setting.
 - Install for your user account and optionally check for updates.
 
-Pictures from the web are not loaded in the Markdown preview; it shows a link instead.
+Reading mode shows links to web images without downloading them.
 
 ## Keyboard shortcuts
 
@@ -37,7 +39,7 @@ Pictures from the web are not loaded in the Markdown preview; it shows a link in
 | Ctrl+/ | Comment lines out or in |
 | Tab, Shift+Tab | Indent, unindent |
 | Ctrl+B, Ctrl+I, Ctrl+K | Bold, italic, link (Markdown) |
-| Ctrl+Shift+M | Markdown preview |
+| Ctrl+Shift+M | Toggle Reading mode |
 | Ctrl+click | Open a link in formatted Markdown |
 | Ctrl++, Ctrl+-, Ctrl+0 | Zoom |
 

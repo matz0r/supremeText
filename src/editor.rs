@@ -23,9 +23,17 @@ const LINE_HEIGHT: f32 = 20.;
 
 #[derive(Clone, Copy)]
 pub struct View {
+    pub text_size: u16,
     pub wrap: bool,
     pub minimap: bool,
     pub numbers: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Raw,
+    Edit,
+    Read,
 }
 
 pub struct Editor {
@@ -51,7 +59,7 @@ pub struct Editor {
     pub position: (usize, usize, usize),
 }
 
-type JobKey = (u64, bool, Option<u32>);
+type JobKey = (u64, bool, Option<u32>, u16);
 
 /// Matches of the search, in characters
 pub struct Matches<'a> {
@@ -295,12 +303,33 @@ impl Editor {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, view: View, marks: bool, matches: Option<Matches>) {
-        if self.doc.preview && self.doc.is_markdown() {
-            self.show_preview(ui);
+    pub fn can_format(&self) -> bool {
+        self.doc.is_formatted() && self.doc.text.len() <= live::MAX_TEXT
+    }
+
+    pub fn mode(&self, default_raw: bool) -> Mode {
+        if self.doc.in_reading_mode() {
+            Mode::Read
+        } else if self.doc.raw.unwrap_or(default_raw) || !self.can_format() {
+            Mode::Raw
         } else {
-            let is_live =
-                !marks && self.doc.is_formatted() && self.doc.text.len() <= live::MAX_TEXT;
+            Mode::Edit
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.doc.preview = mode == Mode::Read;
+        if !self.doc.preview {
+            self.doc.raw = Some(mode == Mode::Raw);
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, view: View, default_raw: bool, matches: Option<Matches>) {
+        let mode = self.mode(default_raw);
+        if mode == Mode::Read {
+            self.show_preview(ui, view.text_size as f32 / 100.);
+        } else {
+            let is_live = mode == Mode::Edit;
             self.is_live = is_live;
             self.keys(ui);
             if is_live {
@@ -310,7 +339,7 @@ impl Editor {
         }
     }
 
-    fn show_preview(&mut self, ui: &mut Ui) {
+    fn show_preview(&mut self, ui: &mut Ui, scale: f32) {
         let dark = ui.visuals().dark_mode;
         let revision = self.doc.revision;
         if self
@@ -321,7 +350,7 @@ impl Editor {
             self.preview = Some(Preview::new(&self.doc.text, revision, dark));
         }
         let folder = self.doc.path.as_ref().and_then(|p| p.parent());
-        let toggled = egui::ScrollArea::vertical()
+        egui::ScrollArea::vertical()
             .id_salt(("preview", self.doc.id))
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -329,17 +358,9 @@ impl Editor {
                     .inner_margin(Margin::symmetric(24, 16))
                     .show(ui, |ui| {
                         let preview = self.preview.as_ref().expect("just made");
-                        preview.show(ui, folder)
-                    })
-                    .inner
-            })
-            .inner;
-        if let Some(range) = toggled {
-            self.change(ui.ctx(), |text, sel| {
-                markdown::toggle_task(text, range);
-                sel
+                        preview.show(ui, folder, scale);
+                    });
             });
-        }
     }
 
     fn show_field(&mut self, ui: &mut Ui, view: View, is_live: bool, matches: Option<Matches>) {
@@ -378,7 +399,10 @@ impl Editor {
                 *colored = Instant::now();
             }
         }
-        let font = FontId::monospace(FONT);
+        let scale = view.text_size as f32 / 100.;
+        let font = FontId::monospace(FONT * scale);
+        let number_font = FontId::monospace((FONT - 1.) * scale);
+        let line_height = LINE_HEIGHT * scale;
         let color = ui.visuals().text_color();
         // Used by the layouter, and after it for the rest
         let live = RefCell::new(live);
@@ -389,18 +413,19 @@ impl Editor {
                 document::hash(text),
                 dark,
                 is_live.then_some(width.to_bits()),
+                view.text_size,
             );
             if job.as_ref().is_none_or(|(k, _)| *k != key) {
                 let new = if is_live {
-                    live_for(&mut live.borrow_mut(), text, dark).job(ui, text, width)
+                    live_for(&mut live.borrow_mut(), text, dark).job(ui, text, width, scale)
                 } else if text.len() > highlight::MAX_TEXT {
                     let all = std::iter::once((text.len(), highlight::Look::default()));
-                    markdown::code_job(text, all, &font, color, Some(LINE_HEIGHT))
+                    markdown::code_job(text, all, &font, color, Some(line_height))
                 } else {
                     highlighter.set_text(text);
                     finished &= highlighter.parse(text, Duration::from_millis(8));
                     let looks = highlighter.spans();
-                    markdown::code_job(text, looks, &font, color, Some(LINE_HEIGHT))
+                    markdown::code_job(text, looks, &font, color, Some(line_height))
                 };
                 *job = Some((key, new));
             }
@@ -413,7 +438,7 @@ impl Editor {
 
         let left = if view.numbers {
             let digits = (doc.text.matches('\n').count() + 1).max(100).ilog10() + 1;
-            let digit = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(FONT - 1.), '0'));
+            let digit = ui.fonts_mut(|f| f.glyph_width(&number_font, '0'));
             (digits as f32 * digit + 26.).min(120.) as i8
         } else if is_live {
             24
@@ -529,7 +554,7 @@ impl Editor {
                 let at = galley.pos_from_cursor(cursor.primary).translate(origin);
                 if scroll {
                     // With some lines around it
-                    ui.scroll_to_rect(at.expand2(vec2(40., 4. * LINE_HEIGHT)), None);
+                    ui.scroll_to_rect(at.expand2(vec2(40., 4. * line_height)), None);
                 }
                 if ui.memory(|m| m.has_focus(id)) {
                     let line = Rect::from_x_y_ranges(clip.x_range(), at.y_range());
@@ -537,7 +562,6 @@ impl Editor {
                 }
             }
             // Rows on screen: line numbers, and which characters they show
-            let number_font = FontId::monospace(FONT - 1.);
             let current = cursor.map_or(0, |c| {
                 let until = c.primary.index.0;
                 1 + doc.text.chars().take(until).filter(|&c| c == '\n').count()
@@ -562,7 +586,7 @@ impl Editor {
                 index = end;
             }
             if let (Some(live), Some(visible)) = (live, &visible) {
-                toggled = paint_live(ui, live, &doc.text, galley, origin, visible, &mut under);
+                toggled = paint_live(ui, live, scale, galley, origin, visible, &mut under);
             }
             if let (Some(matches), Some(visible)) = (matches, visible) {
                 let selected = cursor.map(|c| c.as_sorted_char_range());
@@ -670,13 +694,14 @@ fn live_for<'a>(live: &'a mut Option<((u64, bool), Live)>, text: &str, dark: boo
 fn paint_live(
     ui: &Ui,
     live: &Live,
-    text: &str,
+    scale: f32,
     galley: &egui::Galley,
     origin: egui::Vec2,
     visible: &Range<usize>,
     under: &mut Vec<Shape>,
 ) -> Option<Range<usize>> {
     let mut toggled = None;
+    let text = galley.text();
     let mut bars: Vec<(Rect, Color32)> = Vec::new();
     let dark = ui.visuals().dark_mode;
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -727,7 +752,7 @@ fn paint_live(
             }
             Paint::Alert(kind) => {
                 let (color, title) = markdown::alert(*kind, dark);
-                let font = FontId::new(live::BODY, style::bold());
+                let font = FontId::new(live::BODY * scale, style::bold());
                 let at = from.left_center();
                 ui.painter()
                     .text(at, egui::Align2::LEFT_CENTER, title, font, color);
@@ -750,7 +775,7 @@ fn paint_live(
                     if x.end() > x.start() {
                         let height = (from.height() * 0.8)
                             .min(row.height() - 4.)
-                            .min(live::BODY * 1.3);
+                            .min(live::BODY * scale * 1.3);
                         let y = y - height / 2. ..=y + height / 2.;
                         let rect = Rect::from_x_y_ranges(x, y).expand2(vec2(2., 0.));
                         under.push(Shape::rect_filled(rect, 3., fill));
@@ -892,6 +917,7 @@ fn minimap_scrolls_live_text_and_numbers_toggle_independently() {
             editor.show(
                 ui,
                 View {
+                    text_size: 100,
                     wrap: true,
                     numbers,
                     minimap,
@@ -928,4 +954,64 @@ fn minimap_scrolls_live_text_and_numbers_toggle_independently() {
     frame(true, true, vec![button(true)]);
     frame(true, true, vec![Event::PointerMoved(pos2(570., 0.))]);
     assert_eq!(frame(true, true, vec![]).first(), Some(&1));
+}
+
+#[test]
+fn markdown_modes_preserve_text_and_the_last_editing_mode() {
+    let ctx = egui::Context::default();
+    let mut doc = Document::new(1);
+    doc.text = "# Heading\n- [ ] Task".into();
+    let mut editor = Editor::new(&ctx, doc);
+    assert_eq!(editor.mode(false), Mode::Edit);
+    assert_eq!(editor.mode(true), Mode::Raw);
+    for mode in [Mode::Raw, Mode::Edit] {
+        editor.set_mode(mode);
+        editor.set_mode(Mode::Read);
+        assert_eq!(editor.mode(false), Mode::Read);
+        editor.doc.preview = false;
+        assert_eq!(editor.mode(mode == Mode::Edit), mode);
+        assert_eq!(editor.doc.text, "# Heading\n- [ ] Task");
+        assert!(!editor.doc.dirty);
+    }
+    editor.doc.text = "a".repeat(live::MAX_TEXT + 1);
+    assert_eq!(editor.mode(false), Mode::Raw);
+}
+
+#[test]
+fn text_size_updates_open_documents_in_all_modes() {
+    let ctx = egui::Context::default();
+    style::setup(&ctx);
+    let mut doc = Document::new(1);
+    doc.text = "Sample text".into();
+    let mut editor = Editor::new(&ctx, doc);
+    for mode in [Mode::Raw, Mode::Edit, Mode::Read] {
+        editor.set_mode(mode);
+        let mut size = |text_size| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                editor.show(
+                    ui,
+                    View {
+                        text_size,
+                        wrap: true,
+                        numbers: false,
+                        minimap: false,
+                    },
+                    false,
+                    None,
+                );
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == "Sample text" => Some(t.galley.size().y),
+                    _ => None,
+                })
+                .expect("document text")
+        };
+        let normal = size(100);
+        assert!(size(150) > normal, "{mode:?}");
+        assert_eq!(size(100), normal);
+    }
 }

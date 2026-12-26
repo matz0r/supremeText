@@ -39,6 +39,7 @@ pub struct Saved {
     pub stamp: Option<Stamp>,
     #[serde(default)]
     pub preview: bool,
+    pub raw: Option<bool>,
 }
 
 /// Linux file names need not be UTF-8; those are stored as bytes.
@@ -61,6 +62,7 @@ impl Saved {
             format: doc.format,
             stamp: doc.stamp,
             preview: doc.preview,
+            raw: doc.raw,
         }
     }
 
@@ -76,6 +78,7 @@ impl Saved {
             (None, None) => Document::new(self.id),
         };
         doc.preview = self.preview;
+        doc.raw = self.raw;
         Ok(doc)
     }
 }
@@ -115,6 +118,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("supremetext-session-{}", std::process::id()));
         assert_eq!(load(&dir).unwrap(), Session::default());
         let mut doc = Document::new(7);
+        doc.raw = Some(true);
+        doc.preview = true;
         doc.text = "not saved\nä".into();
         doc.touched();
         let mut session = Session {
@@ -129,6 +134,8 @@ mod tests {
         assert_eq!(loaded, session);
         let restored = loaded.panes[1].documents.remove(0).restore().unwrap();
         assert_eq!(restored.text, doc.text);
+        assert_eq!(restored.raw, Some(true));
+        assert!(restored.in_reading_mode());
         assert!(restored.dirty);
 
         std::fs::write(dir.join(FILE), "{broken").unwrap();

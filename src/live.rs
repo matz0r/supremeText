@@ -507,7 +507,7 @@ impl Live {
         });
     }
 
-    fn format(&self, ui: &Ui, look: &Look) -> TextFormat {
+    fn format(&self, ui: &Ui, look: &Look, scale: f32) -> TextFormat {
         if look.hidden {
             return TextFormat {
                 line_height: Some(if look.fence { FENCE } else { 1. }),
@@ -521,7 +521,7 @@ impl Live {
             3 => 18.,
             4 => 16.,
             _ => BODY,
-        };
+        } * scale;
         let family = if look.mono {
             FontFamily::Monospace
         } else if look.bold || look.heading > 0 {
@@ -551,7 +551,7 @@ impl Live {
         };
         TextFormat {
             line_height: Some(if look.cell {
-                ROW_HEIGHT
+                ROW_HEIGHT * scale
             } else {
                 (size * 1.5).round()
             }),
@@ -568,15 +568,19 @@ impl Live {
 
     /// The layout of the whole text; table columns line up if they fit into
     /// `width`.
-    pub fn job(&self, ui: &Ui, text: &str, width: f32) -> LayoutJob {
+    pub fn job(&self, ui: &Ui, text: &str, width: f32, scale: f32) -> LayoutJob {
         if text.is_empty() {
-            let format = self.format(ui, &Look::default());
+            let format = self.format(ui, &Look::default(), scale);
             return LayoutJob::single_section(String::new(), format);
         }
-        let mut spaces = self.columns(ui, text, width);
+        let mut spaces = self.columns(ui, text, width, scale);
         spaces.sort_by_key(|s| s.0);
         let mut spaces = spaces.into_iter().peekable();
-        let formats: Vec<_> = self.looks.iter().map(|l| self.format(ui, l)).collect();
+        let formats: Vec<_> = self
+            .looks
+            .iter()
+            .map(|l| self.format(ui, l, scale))
+            .collect();
         let mut sections = Vec::new();
         let mut at = 0;
         while at < text.len() {
@@ -603,7 +607,7 @@ impl Live {
     }
 
     /// Space before some characters so that table columns line up.
-    fn columns(&self, ui: &Ui, text: &str, width: f32) -> Vec<(usize, f32)> {
+    fn columns(&self, ui: &Ui, text: &str, width: f32, scale: f32) -> Vec<(usize, f32)> {
         let mut spaces = Vec::new();
         for table in &self.tables {
             let measure = |cell: &Range<usize>| {
@@ -614,7 +618,7 @@ impl Live {
                     let run = self.map[at..cell.end].iter().take_while(|&&i| i == index);
                     let end = at + run.count();
                     let look = &self.looks[index as usize];
-                    job.append(&text[at..end], 0., self.format(ui, look));
+                    job.append(&text[at..end], 0., self.format(ui, look, scale));
                     at = end;
                 }
                 job.wrap.max_width = f32::INFINITY;

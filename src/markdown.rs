@@ -100,17 +100,15 @@ impl Preview {
         self.revision == revision && self.dark == dark
     }
 
-    /// Draws it. Returns the place of a task's `[ ]` in the text if its box
-    /// was clicked. Relative links and images start at `folder`.
-    pub fn show(&self, ui: &mut Ui, folder: Option<&Path>) -> Option<Range<usize>> {
+    /// Draws the read-only document. Relative links and images start at `folder`.
+    pub fn show(&self, ui: &mut Ui, folder: Option<&Path>, scale: f32) {
         let mut view = View {
+            scale,
             folder,
-            toggled: None,
             next_table: 0,
         };
         ui.set_max_width(ui.available_width().min(MAX_WIDTH));
         view.blocks(ui, &self.blocks);
-        view.toggled
     }
 }
 
@@ -461,8 +459,8 @@ pub fn bare_link(text: &str) -> Option<Range<usize>> {
 }
 
 struct View<'a> {
+    scale: f32,
     folder: Option<&'a Path>,
-    toggled: Option<Range<usize>>,
     next_table: usize,
 }
 
@@ -493,7 +491,7 @@ impl View<'_> {
                 }
             }
             Block::Code { text, looks } => {
-                let font = FontId::monospace(BODY - 1.5);
+                let font = FontId::monospace((BODY - 1.5) * self.scale);
                 let color = ui.visuals().text_color();
                 let job = code_job(text, looks.iter().copied(), &font, color, None);
                 egui::Frame::new()
@@ -524,7 +522,7 @@ impl View<'_> {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 10.;
                         if let Some(title) = title {
-                            let font = FontId::new(BODY, style::bold());
+                            let font = FontId::new(BODY * self.scale, style::bold());
                             ui.label(egui::RichText::new(title).font(font).color(color));
                         } else {
                             ui.visuals_mut().override_text_color = Some(color);
@@ -543,14 +541,18 @@ impl View<'_> {
                         ui.add_space(-6.);
                     }
                     let number = start.map(|s| s + i as u64);
-                    self.item(ui, item, number, width);
+                    self.item(ui, item, number, width * self.scale);
                 }
             }
             Block::Table { align, rows } => self.table(ui, align, rows),
             Block::Image { url, alt } => self.image(ui, url, alt),
             Block::Footnote(name, blocks) => {
                 ui.horizontal_top(|ui| {
-                    ui.weak(format!("[{name}]"));
+                    ui.label(
+                        egui::RichText::new(format!("[{name}]"))
+                            .size(BODY * self.scale)
+                            .weak(),
+                    );
                     ui.vertical(|ui| self.blocks(ui, blocks));
                 });
             }
@@ -566,21 +568,18 @@ impl View<'_> {
 
     fn item(&mut self, ui: &mut Ui, item: &Item, number: Option<u64>, width: f32) {
         let area = ui.available_rect_before_wrap();
-        let line = ui.fonts_mut(|f| f.row_height(&FontId::proportional(BODY)));
+        let line = ui.fonts_mut(|f| f.row_height(&FontId::proportional(BODY * self.scale)));
         let mark = Rect::from_min_size(area.min, vec2(width, line));
         let color = ui.visuals().text_color();
-        if let Some((checked, range)) = &item.task {
+        if let Some((checked, _)) = &item.task {
             let rect = Rect::from_center_size(mark.center() - vec2(3., 0.), vec2(15., 15.));
-            let id = ui.scope_id().with(("task", range.start));
-            if task_box(ui, rect, id, *checked) {
-                self.toggled = Some(range.clone());
-            }
+            paint_task_box(ui, rect, *checked);
         } else if let Some(number) = number {
             ui.painter().text(
                 mark.right_top() - vec2(7., 0.),
                 egui::Align2::RIGHT_TOP,
                 format!("{number}."),
-                FontId::proportional(BODY),
+                FontId::proportional(BODY * self.scale),
                 color,
             );
         } else {
@@ -627,7 +626,8 @@ impl View<'_> {
                 for (r, row) in rows.iter().enumerate() {
                     let top = ui.cursor().min;
                     let background = ui.painter().add(egui::Shape::Noop);
-                    let mut height = ui.fonts_mut(|f| f.row_height(&FontId::proportional(BODY)));
+                    let mut height =
+                        ui.fonts_mut(|f| f.row_height(&FontId::proportional(BODY * self.scale)));
                     let mut left = top.x + PAD;
                     for (c, cell) in row.iter().enumerate().take(columns) {
                         let rect = Rect::from_min_size(
@@ -719,7 +719,7 @@ impl View<'_> {
                 (size, FontFamily::Proportional)
             };
             let format = TextFormat {
-                font_id: FontId::new(size, family),
+                font_id: FontId::new(size * self.scale, family),
                 color,
                 italics: mark.italic,
                 background: if mark.code {
@@ -792,6 +792,11 @@ pub fn task_box(ui: &Ui, rect: Rect, id: egui::Id, checked: bool) -> bool {
     let response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    paint_task_box(ui, rect, checked);
+    response.clicked()
+}
+
+fn paint_task_box(ui: &Ui, rect: Rect, checked: bool) {
     if checked {
         ui.painter().rect_filled(rect, 3., style::accent(ui));
         let c = rect.center();
@@ -803,7 +808,6 @@ pub fn task_box(ui: &Ui, rect: Rect, id: egui::Id, checked: bool) -> bool {
         ui.painter()
             .rect_stroke(rect, 3., border, StrokeKind::Inside);
     }
-    response.clicked()
 }
 
 /// Opens web and mail links in the browser. Links to files only if they

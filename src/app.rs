@@ -3,7 +3,7 @@
 
 use crate::document::{Conflict, Document};
 use crate::edit::Markup;
-use crate::editor::{self, Editor, Keys, Matches, pressed};
+use crate::editor::{self, Editor, Keys, Matches, Mode, pressed};
 use crate::find::Find;
 use crate::instance::Instance;
 use crate::session::{self, Saved, Session};
@@ -103,8 +103,8 @@ pub struct App {
     split: f32,
     list_split: f32,
     view: editor::View,
-    /// Show Markdown marks such as ** while editing
-    marks: bool,
+    saved_text_size: u16,
+    default_raw: bool,
     actions: Vec<Action>,
     find: Find,
     /// The "Go to line" field
@@ -148,14 +148,20 @@ impl App {
         let update_eligible = update::eligible();
         let opened = instance.listen(ctx);
         let settings = config::read();
+        let text_size = config::value(&settings, "text-size")
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(100)
+            .clamp(75, 200);
         let mut app = Self {
             panes: Default::default(),
             focused: 0,
             next_id: 1,
             split: 0.5,
             list_split: 0.5,
-            marks: config::value(&settings, "markdown-marks") == Some("yes"),
+            default_raw: config::value(&settings, "markdown-marks") == Some("yes"),
+            saved_text_size: text_size,
             view: editor::View {
+                text_size,
                 wrap: config::value(&settings, "word-wrap") != Some("no"),
                 minimap: config::value(&settings, "minimap") != Some("no"),
                 numbers: config::value(&settings, "line-numbers") != Some("no"),
@@ -249,7 +255,7 @@ impl App {
             pane.editors.len().hash(&mut hasher);
             for Editor { doc, .. } in &pane.editors {
                 (doc.id, &doc.path, doc.revision, doc.dirty).hash(&mut hasher);
-                (doc.preview, doc.conflict.is_some(), doc.stamp).hash(&mut hasher);
+                (doc.preview, doc.raw, doc.conflict.is_some(), doc.stamp).hash(&mut hasher);
             }
         }
         (self.focused, self.next_id, self.split.to_bits()).hash(&mut hasher);
@@ -548,7 +554,6 @@ impl App {
                     editor.doc.check_disk();
                 }
             } else {
-                // Also changes made without the text field, such as in the preview
                 self.autosave_all();
             }
         }
@@ -761,8 +766,17 @@ impl App {
         }
     }
 
-    /// The Settings menu: update check, desktop integration and the version.
+    /// Settings for the editor and installation.
     fn settings_menu(&mut self, ui: &mut Ui) {
+        ui.weak("Text size");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = 150.;
+            ui.add(egui::Slider::new(&mut self.view.text_size, 75..=200).suffix("%"));
+            if ui.button("Reset").clicked() {
+                self.view.text_size = 100;
+            }
+        });
+        ui.separator();
         ui.weak("Updates");
         if self.update_eligible {
             self.update_settings(ui);
@@ -913,6 +927,13 @@ impl App {
                 style::theme_buttons(ui);
                 ui.min_rect().left()
             });
+            // Skip both toolbar layouts when the focused document is in Reading mode.
+            if self.panes[pane]
+                .active()
+                .is_some_and(|e| e.doc.in_reading_mode())
+            {
+                return true;
+            }
             // In the middle of the window, or as close to it as there is room
             let row = ui.max_rect();
             let gap = ui.spacing().item_spacing.x;
@@ -935,12 +956,11 @@ impl App {
         }
     }
 
-    /// The Markdown buttons, for the text shown in the pane in use. Disabled
-    /// if it isn't Markdown or shown as a preview.
+    /// Formatting controls for the focused pane, disabled for non-Markdown files.
     fn markup_buttons(&mut self, ui: &mut Ui) {
         let id = self.panes[self.focused]
             .active()
-            .filter(|e| e.doc.is_markdown() && !e.doc.preview)
+            .filter(|e| e.doc.is_markdown())
             .map(|e| e.doc.id);
         if id.is_none() {
             ui.disable();
@@ -965,7 +985,7 @@ impl App {
                 return;
             };
             let (line, column, selected) = editor.position;
-            if !(editor.doc.preview && editor.doc.is_markdown()) {
+            if !editor.doc.in_reading_mode() {
                 let mut text = format!("Line {line}, column {column}");
                 if selected > 0 {
                     text += &format!(" ({selected} selected)");
@@ -1212,18 +1232,18 @@ impl App {
         };
         let id = editor.doc.id;
         Self::notice(ui, &editor.doc, &mut self.actions);
-        let searching = show_find && !(editor.doc.preview && editor.doc.is_markdown());
+        let searching = show_find && !editor.doc.in_reading_mode();
         if searching {
             Self::find_bar(ui, &mut self.find, editor);
         }
         let matches = searching.then_some(Matches {
             ranges: &self.find.chars,
         });
-        editor.show(ui, self.view, self.marks, matches);
+        editor.show(ui, self.view, self.default_raw, matches);
         // The Tab key and commands of the search must not change the text.
         if is_focused && self.focus_editor && !self.find.focus {
             self.focus_editor = false;
-            if !(editor.doc.preview && editor.doc.is_markdown()) {
+            if !editor.doc.in_reading_mode() {
                 ui.memory_mut(|m| m.request_focus(Editor::field_id(id)));
             }
         }
@@ -1236,28 +1256,47 @@ impl App {
         let is_focused = self.focused == pane;
         let shown = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().interact_size.y = HEADER - 6.;
             ui.horizontal(|ui| {
                 ui.set_height(HEADER - 6.);
                 let accent = style::accent(ui);
                 let weak = ui.visuals().weak_text_color();
-                let title = RichText::new(NAMES[pane]).font(FontId::new(12., style::bold()));
+                let title = RichText::new(NAMES[pane]).font(FontId::new(14., style::bold()));
                 ui.label(title.color(if is_focused { accent } else { weak }));
                 let Some(editor) = self.panes[pane].active() else {
                     return;
                 };
-                let id = editor.doc.id;
-                let is_markdown = editor.doc.is_markdown();
-                let mut toggle = false;
-                let mut toggle_marks = false;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if is_markdown {
-                        let tip = "Show the formatted text (Ctrl+Shift+M)";
-                        toggle = style::toggle_button(ui, style::PREVIEW, editor.doc.preview, tip)
-                            .clicked();
-                        if !editor.doc.preview && editor.doc.is_formatted() {
-                            let tip = "Show Markdown marks such as ** and #";
-                            toggle_marks =
-                                style::toggle_button(ui, style::MARKS, self.marks, tip).clicked();
+                    if editor.doc.is_markdown() {
+                        ui.spacing_mut().interact_size.y = 22.;
+                        ui.spacing_mut().button_padding.y = 1.;
+                        let current = editor.mode(self.default_raw);
+                        let compact = ui.available_width() < 260.;
+                        let active = style::active(ui);
+                        ui.visuals_mut().selection.bg_fill = active.fill;
+                        // Right-to-left layout puts Read at the outer edge.
+                        for (mode, label, icon, tip) in [
+                            (Mode::Read, "Read", style::PREVIEW, "Reading mode (Ctrl+Shift+M)"),
+                            (Mode::Edit, "Edit", style::EDIT, "Edit formatted Markdown"),
+                            (Mode::Raw, "Raw", style::MARKS, "Edit raw Markdown"),
+                        ] {
+                            let selected = mode == current;
+                            let enabled = mode != Mode::Edit || editor.can_format();
+                            let button = if compact {
+                                egui::Button::image(egui::Image::new(icon)
+                                    .fit_to_exact_size(vec2(16., 16.))
+                                    .tint(if selected { active.icon } else { weak }))
+                                    .min_size(vec2(24., 22.))
+                            } else {
+                                egui::Button::new(label).min_size(vec2(46., 22.))
+                            };
+                            let response = ui.add_enabled(enabled, button.selected(selected))
+                                .on_hover_text(tip)
+                                .on_disabled_hover_text("Formatted editing is available for .md files and new texts up to 300 KB");
+                            if response.clicked() {
+                                editor.set_mode(mode);
+                                self.focus_editor = true;
+                            }
                         }
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1268,17 +1307,6 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(name).color(weak)).truncate());
                     });
                 });
-                if toggle {
-                    self.toggle_preview(id);
-                }
-                if toggle_marks {
-                    self.marks = !self.marks;
-                    let line =
-                        format!("markdown-marks = {}", if self.marks { "yes" } else { "no" });
-                    if let Err(e) = config::write(&["markdown-marks"], vec![line]) {
-                        self.errors.push(e);
-                    }
-                }
             });
         });
         let line = shown.response.rect;
@@ -1654,6 +1682,14 @@ impl eframe::App for App {
         egui::Panel::top("toolbar")
             .frame(bar(Margin::symmetric(8, 5)))
             .show(ui, |ui| self.toolbar(ui));
+        // Apply the slider live, but write only once the drag ends.
+        if self.saved_text_size != self.view.text_size && !ctx.input(|i| i.pointer.any_down()) {
+            self.saved_text_size = self.view.text_size;
+            let line = format!("text-size = {}", self.view.text_size);
+            if let Err(e) = config::write(&["text-size"], vec![line]) {
+                self.errors.push(e);
+            }
+        }
         egui::Panel::bottom("status")
             .frame(bar(Margin::symmetric(12, 0)))
             .show(ui, |ui| self.status_bar(ui));
