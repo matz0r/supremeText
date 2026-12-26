@@ -43,4 +43,4 @@ Pictures from the web are not loaded in the Markdown preview; it shows a link in
 ## Limits
 
 - Files up to 32 MB open. Those over 1 MB have no syntax colors.
-- There is one cursor; Sublime's multiple selections are not supported.
+- There is one cursor; multiple text selections are not supported.
