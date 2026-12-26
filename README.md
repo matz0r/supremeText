@@ -8,6 +8,7 @@ supremeText is a text editor for Linux and Windows, inspired by Sublime Text. It
 ## Features
 
 - Two panes, each with its own list of open files. Click a file to show it. Drag files to sort them or to move them to the other pane.
+- Drag the divider between the LEFT and RIGHT file lists up or down to resize them. Drag the divider between editors sideways. Double-click either divider to reset it to the middle.
 - Files save themselves when you click elsewhere or switch to another window. New texts stay unsaved until you save them, and are still there after a restart.
 - If another program changes an open file, supremeText shows the new text. If you have changes too, it asks which to keep.
 - Syntax highlighting with Sublime Text grammars, line numbers, and optional word wrap.

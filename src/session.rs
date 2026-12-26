@@ -19,6 +19,8 @@ pub struct Session {
     pub next_id: u64,
     /// Width of the left pane, as a part of both
     pub split: Option<f32>,
+    /// Fraction of sidebar height used by the LEFT file list
+    pub list_split: Option<f32>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Debug)]
@@ -117,6 +119,7 @@ mod tests {
         doc.touched();
         let mut session = Session {
             next_id: 8,
+            list_split: Some(0.3),
             ..Default::default()
         };
         session.panes[1].documents.push(Saved::new(&doc));

@@ -101,6 +101,7 @@ pub struct App {
     focused: usize,
     next_id: u64,
     split: f32,
+    list_split: f32,
     wrap: bool,
     /// Show Markdown marks such as ** while editing
     marks: bool,
@@ -151,6 +152,7 @@ impl App {
             focused: 0,
             next_id: 1,
             split: 0.5,
+            list_split: 0.5,
             marks: config::value(&config::read(), "markdown-marks") == Some("yes"),
             wrap: config::value(&config::read(), "word-wrap") != Some("no"),
             actions: Vec::new(),
@@ -200,6 +202,7 @@ impl App {
     fn restore(&mut self, ctx: &egui::Context, session: Session) {
         self.next_id = session.next_id.max(1);
         self.focused = session.focused.min(1);
+        self.list_split = session.list_split.unwrap_or(0.5).clamp(0.15, 0.85);
         self.split = session.split.unwrap_or(0.5).clamp(0.15, 0.85);
         for (pane, saved) in self.panes.iter_mut().zip(session.panes) {
             for saved in saved.documents {
@@ -229,6 +232,7 @@ impl App {
             focused: self.focused,
             next_id: self.next_id,
             split: Some(self.split),
+            list_split: Some(self.list_split),
         }
     }
 
@@ -244,6 +248,7 @@ impl App {
             }
         }
         (self.focused, self.next_id, self.split.to_bits()).hash(&mut hasher);
+        self.list_split.to_bits().hash(&mut hasher);
         hasher.finish()
     }
 
@@ -1567,6 +1572,41 @@ impl App {
     }
 }
 
+/// Keep a header and at least one file row visible in each list.
+fn split_file_lists(ui: &mut Ui, fraction: &mut f32) -> [Rect; 2] {
+    let area = ui.max_rect();
+    let height = area.height().max(1.);
+    let minimum = ((HEADER + ROW + 4.) / height).clamp(0.15, 0.5);
+    let center = |ratio: f32| (area.top() + height * ratio.clamp(minimum, 1. - minimum)).round();
+    let y = center(*fraction);
+    let handle = Rect::from_x_y_ranges(area.x_range(), y - 4.0..=y + 4.0);
+    let response = ui
+        .interact(
+            handle,
+            egui::Id::unique("list_split"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+    if response.double_clicked() {
+        *fraction = 0.5;
+    } else if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        *fraction = ((pointer.y - area.top()) / height).clamp(minimum, 1. - minimum);
+    }
+    let y = center(*fraction);
+    let stroke = if response.hovered() || response.dragged() {
+        Stroke::new(2., style::accent(ui))
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke
+    };
+    ui.painter().hline(area.x_range(), y, stroke);
+    [
+        Rect::from_x_y_ranges(area.x_range(), area.top()..=y - 4.),
+        Rect::from_x_y_ranges(area.x_range(), y + 4.0..=area.bottom()),
+    ]
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1598,14 +1638,13 @@ impl eframe::App for App {
             .frame(bar(Margin::ZERO))
             .show(ui, |ui| {
                 let area = ui.max_rect();
-                let (top, bottom) = area.split_top_bottom_at_fraction(0.5);
-                for (i, rect) in [top, bottom].into_iter().enumerate() {
+                let lists = split_file_lists(ui, &mut self.list_split);
+                for (i, rect) in lists.into_iter().enumerate() {
                     ui.scope_builder(UiBuilder::new().id_salt(("list", i)).max_rect(rect), |ui| {
+                        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
                         self.file_list(ui, i);
                     });
                 }
-                let border = ui.visuals().widgets.noninteractive.bg_stroke;
-                ui.painter().hline(area.x_range(), top.bottom(), border);
                 ui.expand_to_include_rect(area);
             });
         egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -1637,4 +1676,37 @@ impl eframe::App for App {
             egui::DragAndDrop::clear_payload(&ctx);
         }
     }
+}
+
+#[test]
+fn resize_and_reset_file_lists() {
+    use egui::Event;
+    let ctx = egui::Context::default();
+    let mut fraction = 0.5;
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(220., 600.))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            split_file_lists(ui, &mut fraction);
+        });
+        output.textures_delta.clear();
+        fraction
+    };
+    let button = |y, pressed| Event::PointerButton {
+        pos: pos2(100., y),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![]);
+    frame(vec![button(300., true)]);
+    frame(vec![Event::PointerMoved(pos2(100., 150.))]);
+    assert_eq!(frame(vec![button(150., false)]), 0.25);
+    for _ in 0..2 {
+        frame(vec![button(150., true), button(150., false)]);
+    }
+    assert_eq!(frame(vec![]), 0.5);
 }
