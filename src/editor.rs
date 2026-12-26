@@ -21,6 +21,13 @@ use std::time::{Duration, Instant};
 const FONT: f32 = 14.;
 const LINE_HEIGHT: f32 = 20.;
 
+#[derive(Clone, Copy)]
+pub struct View {
+    pub wrap: bool,
+    pub minimap: bool,
+    pub numbers: bool,
+}
+
 pub struct Editor {
     pub doc: Document,
     pub syntax: Syntax,
@@ -37,6 +44,7 @@ pub struct Editor {
     preview: Option<Preview>,
     /// Width of the text without word wrap, from the last frame
     width: f32,
+    minimap_scroll: Option<f32>,
     /// Bring the cursor into view in the next frame
     pub scroll_to_cursor: bool,
     /// Line and column of the cursor, from 1, and selected characters
@@ -77,6 +85,7 @@ impl Editor {
             colored: Instant::now(),
             preview: None,
             width: 0.,
+            minimap_scroll: None,
             scroll_to_cursor: false,
             position: (1, 1, 0),
         }
@@ -286,7 +295,7 @@ impl Editor {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, wrap: bool, marks: bool, matches: Option<Matches>) {
+    pub fn show(&mut self, ui: &mut Ui, view: View, marks: bool, matches: Option<Matches>) {
         if self.doc.preview && self.doc.is_markdown() {
             self.show_preview(ui);
         } else {
@@ -297,7 +306,7 @@ impl Editor {
             if is_live {
                 self.live_keys(ui);
             }
-            self.show_field(ui, wrap, is_live, matches);
+            self.show_field(ui, view, is_live, matches);
         }
     }
 
@@ -333,7 +342,7 @@ impl Editor {
         }
     }
 
-    fn show_field(&mut self, ui: &mut Ui, wrap: bool, is_live: bool, matches: Option<Matches>) {
+    fn show_field(&mut self, ui: &mut Ui, view: View, is_live: bool, matches: Option<Matches>) {
         let id = self.id();
         let dark = ui.visuals().dark_mode;
         let syntax = self.syntax;
@@ -373,6 +382,7 @@ impl Editor {
         let color = ui.visuals().text_color();
         // Used by the layouter, and after it for the rest
         let live = RefCell::new(live);
+        let wrap = view.wrap;
         let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
             let text = text.as_str();
             let key = (
@@ -401,11 +411,17 @@ impl Editor {
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
-        let digits = (doc.text.matches('\n').count() + 1).max(100).ilog10() + 1;
-        let digit = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(FONT - 1.), '0'));
-        let gutter = digits as f32 * digit + 26.;
+        let left = if view.numbers {
+            let digits = (doc.text.matches('\n').count() + 1).max(100).ilog10() + 1;
+            let digit = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(FONT - 1.), '0'));
+            (digits as f32 * digit + 26.).min(120.) as i8
+        } else if is_live {
+            24
+        } else {
+            14
+        };
         let margin = Margin {
-            left: if is_live { 24 } else { gutter.min(120.) as i8 },
+            left,
             right: 14,
             top: 6,
             bottom: 6,
@@ -416,6 +432,18 @@ impl Editor {
             egui::ScrollArea::both()
         };
         let area = area.id_salt(("text", doc.id)).auto_shrink(false);
+        let bounds = ui.available_rect_before_wrap();
+        let map_width = if view.minimap {
+            (bounds.width() * 0.12).clamp(0., 92.)
+        } else {
+            0.
+        };
+        let mut area = area
+            .max_width(bounds.width() - map_width)
+            .min_scrolled_width(0.);
+        if let Some(offset) = self.minimap_scroll.take() {
+            area = area.vertical_scroll_offset(offset);
+        }
         let last_width = self.width;
         let scroll = std::mem::take(&mut self.scroll_to_cursor);
         // The text field drops its selection while it doesn't have the focus,
@@ -524,7 +552,7 @@ impl Editor {
                     break;
                 }
                 if y.max + origin.y >= clip.top() {
-                    if first {
+                    if view.numbers && first {
                         numbers.push((line, y.center() + origin.y));
                     }
                     visible = Some(visible.map_or(index, |v| v.start)..end);
@@ -535,7 +563,6 @@ impl Editor {
             }
             if let (Some(live), Some(visible)) = (live, &visible) {
                 toggled = paint_live(ui, live, &doc.text, galley, origin, visible, &mut under);
-                numbers.clear();
             }
             if let (Some(matches), Some(visible)) = (matches, visible) {
                 let selected = cursor.map(|c| c.as_sorted_char_range());
@@ -566,7 +593,7 @@ impl Editor {
                 clip.min,
                 egui::pos2(clip.left() + margin.leftf() - 8., clip.bottom()),
             );
-            if !wrap {
+            if view.numbers && !wrap {
                 ui.painter()
                     .rect_filled(column, 0., ui.visuals().extreme_bg_color);
             }
@@ -594,9 +621,21 @@ impl Editor {
                 let sel = c.as_sorted_char_range();
                 (current, column, sel.end.0 - sel.start.0)
             });
-            (galley.size().x, position)
+            (output.galley, position)
         });
-        let (width, position) = shown.inner;
+        let (galley, position) = shown.inner;
+        let width = galley.size().x;
+        if map_width > 0. && bounds.height() > 0. {
+            let rect = bounds.with_min_x(bounds.right() - map_width);
+            self.minimap_scroll = crate::minimap::show(
+                ui,
+                rect,
+                &galley,
+                shown.state.clamped_offset().y,
+                shown.content_size.y,
+                shown.inner_rect.height(),
+            );
+        }
         if let Some(range) = toggled {
             self.change(ui.ctx(), |text, sel| {
                 markdown::toggle_task(text, range);
@@ -833,4 +872,60 @@ pub fn pressed(ctx: &egui::Context, keys: Keys, wanted: Key) -> bool {
         });
         i.events.len() < before
     })
+}
+
+#[test]
+fn minimap_scrolls_live_text_and_numbers_toggle_independently() {
+    use egui::{Event, pos2};
+    let ctx = egui::Context::default();
+    style::setup(&ctx);
+    let mut doc = Document::new(1);
+    doc.text = "A line of text\n".repeat(200);
+    let mut editor = Editor::new(&ctx, doc);
+    let mut frame = |numbers, minimap, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(600., 400.))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            editor.show(
+                ui,
+                View {
+                    wrap: true,
+                    numbers,
+                    minimap,
+                },
+                false,
+                None,
+            );
+        });
+        output.textures_delta.clear();
+        let lines: Vec<usize> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => t.galley.text().parse().ok(),
+                _ => None,
+            })
+            .collect();
+        let map = output.shapes.iter().any(|s| matches!(&s.shape, Shape::Mesh(m) if !m.vertices.is_empty() && s.clip_rect.left() > 500.));
+        assert_eq!(map, minimap);
+        lines
+    };
+    assert!(frame(false, true, vec![]).is_empty());
+    assert_eq!(frame(true, false, vec![]).first(), Some(&1));
+    frame(true, true, vec![]);
+    let button = |pressed| Event::PointerButton {
+        pos: pos2(570., 300.),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(true, true, vec![button(true), button(false)]);
+    let lines = frame(true, true, vec![]);
+    assert!(lines.contains(&150), "{lines:?}");
+    frame(true, true, vec![button(true)]);
+    frame(true, true, vec![Event::PointerMoved(pos2(570., 0.))]);
+    assert_eq!(frame(true, true, vec![]).first(), Some(&1));
 }

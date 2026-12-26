@@ -12,6 +12,7 @@ mod install;
 mod instance;
 mod live;
 mod markdown;
+mod minimap;
 mod session;
 mod style;
 mod update;

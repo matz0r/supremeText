@@ -3,7 +3,7 @@
 
 use crate::document::{Conflict, Document};
 use crate::edit::Markup;
-use crate::editor::{Editor, Keys, Matches, pressed};
+use crate::editor::{self, Editor, Keys, Matches, pressed};
 use crate::find::Find;
 use crate::instance::Instance;
 use crate::session::{self, Saved, Session};
@@ -102,7 +102,7 @@ pub struct App {
     next_id: u64,
     split: f32,
     list_split: f32,
-    wrap: bool,
+    view: editor::View,
     /// Show Markdown marks such as ** while editing
     marks: bool,
     actions: Vec<Action>,
@@ -147,14 +147,19 @@ impl App {
     ) -> Self {
         let update_eligible = update::eligible();
         let opened = instance.listen(ctx);
+        let settings = config::read();
         let mut app = Self {
             panes: Default::default(),
             focused: 0,
             next_id: 1,
             split: 0.5,
             list_split: 0.5,
-            marks: config::value(&config::read(), "markdown-marks") == Some("yes"),
-            wrap: config::value(&config::read(), "word-wrap") != Some("no"),
+            marks: config::value(&settings, "markdown-marks") == Some("yes"),
+            view: editor::View {
+                wrap: config::value(&settings, "word-wrap") != Some("no"),
+                minimap: config::value(&settings, "minimap") != Some("no"),
+                numbers: config::value(&settings, "line-numbers") != Some("no"),
+            },
             actions: Vec::new(),
             find: Find::default(),
             goto: None,
@@ -855,11 +860,32 @@ impl App {
                     self.open_find(ui.ctx(), false);
                 }
             }
-            if style::toggle_button(ui, style::WRAP, self.wrap, "Wrap long lines").clicked() {
-                self.wrap = !self.wrap;
-                let line = format!("word-wrap = {}", if self.wrap { "yes" } else { "no" });
-                if let Err(e) = config::write(&["word-wrap"], vec![line]) {
-                    self.errors.push(e);
+            for (icon, enabled, key, tip) in [
+                (
+                    style::WRAP,
+                    &mut self.view.wrap,
+                    "word-wrap",
+                    "Wrap long lines",
+                ),
+                (
+                    style::MINIMAP,
+                    &mut self.view.minimap,
+                    "minimap",
+                    "Show minimap",
+                ),
+                (
+                    style::NUMBERS,
+                    &mut self.view.numbers,
+                    "line-numbers",
+                    "Show line numbers",
+                ),
+            ] {
+                if style::toggle_button(ui, icon, *enabled, tip).clicked() {
+                    *enabled = !*enabled;
+                    let line = format!("{key} = {}", if *enabled { "yes" } else { "no" });
+                    if let Err(e) = config::write(&[key], vec![line]) {
+                        self.errors.push(e);
+                    }
                 }
             }
             let left = ui.min_rect().right();
@@ -1193,7 +1219,7 @@ impl App {
         let matches = searching.then_some(Matches {
             ranges: &self.find.chars,
         });
-        editor.show(ui, self.wrap, self.marks, matches);
+        editor.show(ui, self.view, self.marks, matches);
         // The Tab key and commands of the search must not change the text.
         if is_focused && self.focus_editor && !self.find.focus {
             self.focus_editor = false;
