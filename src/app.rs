@@ -64,6 +64,7 @@ const MARKUP_WIDTH: f32 = MARKUP.len() as f32 * (style::ICON_BUTTON.x + MARKUP_G
 
 /// What the user asked for while the window was drawn; done afterwards.
 enum Action {
+    TogglePane(usize),
     New(usize),
     Open(usize),
     Activate(u64),
@@ -99,6 +100,8 @@ pub struct App {
     panes: [Pane; 2],
     /// The pane used last: new files open there
     focused: usize,
+    /// In single-pane mode only the focused pane is visible.
+    single_pane: bool,
     next_id: u64,
     split: f32,
     list_split: f32,
@@ -155,6 +158,7 @@ impl App {
         let mut app = Self {
             panes: Default::default(),
             focused: 0,
+            single_pane: false,
             next_id: 1,
             split: 0.5,
             list_split: 0.5,
@@ -213,6 +217,7 @@ impl App {
     fn restore(&mut self, ctx: &egui::Context, session: Session) {
         self.next_id = session.next_id.max(1);
         self.focused = session.focused.min(1);
+        self.single_pane = session.single_pane;
         self.list_split = session.list_split.unwrap_or(0.5).clamp(0.15, 0.85);
         self.split = session.split.unwrap_or(0.5).clamp(0.15, 0.85);
         for (pane, saved) in self.panes.iter_mut().zip(session.panes) {
@@ -241,6 +246,7 @@ impl App {
                 active: self.panes[i].active,
             }),
             focused: self.focused,
+            single_pane: self.single_pane,
             next_id: self.next_id,
             split: Some(self.split),
             list_split: Some(self.list_split),
@@ -260,6 +266,7 @@ impl App {
         }
         (self.focused, self.next_id, self.split.to_bits()).hash(&mut hasher);
         self.list_split.to_bits().hash(&mut hasher);
+        self.single_pane.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -282,13 +289,20 @@ impl App {
         self.panes.iter().position(|p| p.index(id).is_some())
     }
 
+    fn focus_pane(&mut self, pane: usize) {
+        if self.focused != pane {
+            self.single_pane = false;
+        }
+        self.focused = pane;
+        self.focus_editor = true;
+    }
+
     fn activate(&mut self, id: u64) {
         let Some(pane) = self.pane_of(id) else {
             return;
         };
         self.panes[pane].active = Some(id);
-        self.focused = pane;
-        self.focus_editor = true;
+        self.focus_pane(pane);
         if let Some(editor) = self.editor(id) {
             editor.doc.check_disk();
         }
@@ -356,6 +370,14 @@ impl App {
 
     fn act(&mut self, ctx: &egui::Context, action: Action) {
         match action {
+            Action::TogglePane(pane) => {
+                if self.single_pane {
+                    self.focus_pane(pane);
+                } else {
+                    self.focus_pane(1 - pane);
+                    self.single_pane = true;
+                }
+            }
             Action::New(pane) => {
                 let id = self.new_id();
                 self.add(ctx, pane, Document::new(id));
@@ -626,8 +648,7 @@ impl App {
         }
         for (i, key) in [Key::Num1, Key::Num2].into_iter().enumerate() {
             if pressed(ctx, CTRL, key) {
-                self.focused = i;
-                self.focus_editor = true;
+                self.focus_pane(i);
             }
         }
         if let Some(id) = active {
@@ -1006,6 +1027,7 @@ impl App {
     /// to the other list.
     fn file_list(&mut self, ui: &mut Ui, pane: usize) {
         let area = ui.max_rect();
+        let hidden = self.single_pane && pane != self.focused;
         let accent = style::accent(ui);
         ui.spacing_mut().item_spacing = vec2(0., 1.);
         ui.horizontal(|ui| {
@@ -1020,12 +1042,28 @@ impl App {
             ui.label(title.color(color));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.);
-                let tip = format!("New text in {}", NAMES[pane]);
-                if style::icon_button(ui, style::NEW, true, &tip).clicked() {
-                    self.actions.push(Action::New(pane));
+                if !hidden {
+                    let tip = format!("New text in {}", NAMES[pane]);
+                    if style::icon_button(ui, style::NEW, true, &tip).clicked() {
+                        self.actions.push(Action::New(pane));
+                    }
+                    ui.add_space(4.);
+                }
+                let label = if hidden { "Show" } else { "Hide" };
+                ui.spacing_mut().button_padding.x = 5.;
+                if ui
+                    .add_enabled(!self.single_pane || hidden, egui::Button::new(label))
+                    .on_hover_text(format!("{label} {} pane and file list", NAMES[pane]))
+                    .on_disabled_hover_text("One pane must stay visible")
+                    .clicked()
+                {
+                    self.actions.push(Action::TogglePane(pane));
                 }
             });
         });
+        if hidden {
+            return;
+        }
 
         let dragged = egui::DragAndDrop::payload::<Dragged>(ui.ctx());
         let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -1477,21 +1515,25 @@ impl App {
             });
     }
 
-    /// The two panes with a movable border between them.
-    fn both_panes(&mut self, ui: &mut Ui) {
+    fn show_panes(&mut self, ui: &mut Ui) {
         let area = ui.max_rect();
         let middle = (area.left() + area.width() * self.split).round();
-        let handle = Rect::from_x_y_ranges(middle - 4.0..=middle + 4.0, area.y_range());
-        for (i, x) in [area.left()..=middle - 1., middle + 1.0..=area.right()]
-            .into_iter()
-            .enumerate()
-        {
+        self.dropped_files(ui.ctx(), middle);
+        let only = self.single_pane.then_some(self.focused);
+        let mut show = |i, x| {
             let rect = Rect::from_x_y_ranges(x, area.y_range());
             ui.scope_builder(UiBuilder::new().id_salt(("pane", i)).max_rect(rect), |ui| {
                 ui.set_clip_rect(rect.intersect(ui.clip_rect()));
                 self.pane(ui, i);
             });
+        };
+        if let Some(i) = only {
+            show(i, area.left()..=area.right());
+            return;
         }
+        show(0, area.left()..=middle - 1.);
+        show(1, middle + 1.0..=area.right());
+        let handle = Rect::from_x_y_ranges(middle - 4.0..=middle + 4.0, area.y_range());
         let response = ui
             .interact(handle, egui::Id::unique("split"), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
@@ -1519,7 +1561,9 @@ impl App {
             return;
         }
         let pointer = ctx.input(|i| i.pointer.latest_pos());
-        let pane = pointer.map_or(self.focused, |p| (p.x > middle) as usize);
+        let pane = pointer
+            .filter(|_| !self.single_pane)
+            .map_or(self.focused, |p| (p.x > middle) as usize);
         for file in files {
             self.open_file(ctx, pane, file.path().to_owned());
         }
@@ -1626,9 +1670,25 @@ impl App {
     }
 }
 
-/// Keep a header and at least one file row visible in each list.
-fn split_file_lists(ui: &mut Ui, fraction: &mut f32) -> [Rect; 2] {
+/// A hidden pane keeps just its header. Otherwise reserve at least one row per list.
+fn split_file_lists(ui: &mut Ui, fraction: &mut f32, hidden: Option<usize>) -> [Rect; 2] {
     let area = ui.max_rect();
+    if let Some(hidden) = hidden {
+        let y = if hidden == 0 {
+            area.top() + HEADER
+        } else {
+            area.bottom() - HEADER
+        };
+        ui.painter().hline(
+            area.x_range(),
+            y,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+        return [
+            Rect::from_x_y_ranges(area.x_range(), area.top()..=y),
+            Rect::from_x_y_ranges(area.x_range(), y..=area.bottom()),
+        ];
+    }
     let height = area.height().max(1.);
     let minimum = ((HEADER + ROW + 4.) / height).clamp(0.15, 0.5);
     let center = |ratio: f32| (area.top() + height * ratio.clamp(minimum, 1. - minimum)).round();
@@ -1700,7 +1760,8 @@ impl eframe::App for App {
             .frame(bar(Margin::ZERO))
             .show(ui, |ui| {
                 let area = ui.max_rect();
-                let lists = split_file_lists(ui, &mut self.list_split);
+                let hidden = self.single_pane.then_some(1 - self.focused);
+                let lists = split_file_lists(ui, &mut self.list_split, hidden);
                 for (i, rect) in lists.into_iter().enumerate() {
                     ui.scope_builder(UiBuilder::new().id_salt(("list", i)).max_rect(rect), |ui| {
                         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -1709,11 +1770,7 @@ impl eframe::App for App {
                 }
                 ui.expand_to_include_rect(area);
             });
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            let area = ui.max_rect();
-            self.dropped_files(&ctx, area.left() + area.width() * self.split);
-            self.both_panes(ui);
-        });
+        egui::CentralPanel::no_frame().show(ui, |ui| self.show_panes(ui));
         self.windows(&ctx);
 
         // A link to a file was clicked in a preview.
@@ -1741,6 +1798,26 @@ impl eframe::App for App {
 }
 
 #[test]
+fn hidden_list_keeps_only_its_header_and_preserves_the_split() {
+    let ctx = egui::Context::default();
+    let mut fraction = 0.3;
+    for hidden in [Some(0), Some(1), None] {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let area = ui.max_rect();
+            let lists = split_file_lists(ui, &mut fraction, hidden);
+            if let Some(i) = hidden {
+                assert_eq!(lists[i].height(), HEADER);
+                assert_eq!(lists[1 - i].height(), area.height() - HEADER);
+            } else {
+                assert_eq!(lists[0].height() + 4., (area.height() * 0.3).round());
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(fraction, 0.3);
+    }
+}
+
+#[test]
 fn resize_and_reset_file_lists() {
     use egui::Event;
     let ctx = egui::Context::default();
@@ -1752,7 +1829,7 @@ fn resize_and_reset_file_lists() {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            split_file_lists(ui, &mut fraction);
+            split_file_lists(ui, &mut fraction, None);
         });
         output.textures_delta.clear();
         fraction

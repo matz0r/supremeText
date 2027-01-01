@@ -14,6 +14,8 @@ pub struct Session {
     /// Which pane new files go to
     #[serde(default)]
     pub focused: usize,
+    #[serde(default)]
+    pub single_pane: bool,
     /// Ids are never reused: scroll and cursor positions are kept by id.
     #[serde(default)]
     pub next_id: u64,
@@ -124,6 +126,7 @@ mod tests {
         doc.touched();
         let mut session = Session {
             next_id: 8,
+            single_pane: true,
             list_split: Some(0.3),
             ..Default::default()
         };
